@@ -1,0 +1,33 @@
+# Template: gate a pull request on a verdict produced by the trusted runner.
+# Requires: a runner job that uploads `trusted-verdict` artifact (latest.json,
+# manifest.json, verdict.sigstore.json or verdict signed with a PEM key) and a
+# public key available to this workflow.
+name: trusted-merge-gate
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Download trusted verdict
+        uses: actions/download-artifact@v4
+        with:
+          name: trusted-verdict
+          path: .trusted-verdict
+      - name: Merge gate
+        run: |
+          node bin/merge-gate.js \
+            --verdict .trusted-verdict/latest.json \
+            --commit "${{ github.event.pull_request.head.sha }}" \
+            --require-trusted --require-signed \
+            --public-key .trusted-verdict/verification.pub

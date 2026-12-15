@@ -29,6 +29,13 @@ jobs:
           echo "VERIFICATION_PUBLIC_KEY=$RUNNER_TEMP/verification.pub" >> "$GITHUB_ENV"
       - name: Run deterministic verification
         run: bash ci/verify.sh
+      - name: Merge gate (verdict must bind this commit and a clean tree)
+        run: |
+          ARGS=(--verdict .dsh/verification/latest.json --commit "$GITHUB_SHA")
+          if [ -n "${VERIFICATION_PUBLIC_KEY:-}" ]; then
+            ARGS+=(--public-key "$VERIFICATION_PUBLIC_KEY" --require-signed)
+          fi
+          node bin/merge-gate.js "${ARGS[@]}"
       - name: L2 PR review + isolated QA
         if: github.event_name == 'pull_request'
         run: |

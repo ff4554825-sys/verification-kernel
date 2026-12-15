@@ -39,3 +39,5 @@ import './verify-wsl.test.js';
 import './trace-export.test.js';
 import './trajectory.test.js';
 import './hardening.test.js';
+import './trusted.test.js';
+import './redteam.test.js';

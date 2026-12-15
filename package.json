@@ -53,12 +53,18 @@
     "dsh-local-learn": "./bin/local-learn.js",
     "dsh-pr-check": "./bin/pr-check.js",
     "dsh-verify-stack": "./bin/verify-stack.js",
-    "dsh-benchmark": "./bin/benchmark.js"
+    "dsh-benchmark": "./bin/benchmark.js",
+    "dsh-trusted-runner": "./bin/trusted-runner.js",
+    "dsh-merge-gate": "./bin/merge-gate.js",
+    "dsh-agent-verify": "./bin/agent-verify.js",
+    "dsh-redteam": "./bin/redteam.js"
   },
   "files": [
     "index.js",
     "lib/*.js",
+    "lib/schema/*.json",
     "bin/*.js",
+    "integrations/**",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",

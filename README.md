@@ -34,6 +34,16 @@ rather than the agent's workspace, and a check that cannot be verified produces
 | `lib/outcomes.js` | Append-only outcome store + latency/cost-proxy summary. |
 | `lib/sign.js` | Ed25519 verdict signing and verification (tamper evidence). |
 | `lib/workflow.js` | Deterministic five-phase workflow (resolve/execute/evidence/gate/report). |
+| `lib/manifest.js` | Evidence manifest: deterministic per-check hashes, sealed into the signed verdict (`evidenceManifestHash`). |
+| `lib/provenance.js` | Verdict provenance (runner, isolation, node/platform/arch, timestamp). |
+| `lib/verdict-schema.js` + `lib/schema/verdict.schema.json` | Dependency-free verdict validator and JSON Schema. |
+| `lib/audit-store.js` | Append-only hash-chained audit log (in-process serialized appends); chain verifier. |
+| `lib/trusted-service.js` + `bin/trusted-runner.js` | Trusted runner: pinned plan/hash/asset-hash registry, per-commit git worktree checkout, signing, artifact store, audit, `POST /verify`. |
+| `lib/merge-gate.js` + `bin/merge-gate.js` | Merge gate over a verdict: status, commit, clean tree, manifest, signature, trusted-runner provenance, optional plan hash. |
+| `lib/redteam.js` + `bin/redteam.js` | Ten-scenario red-team benchmark (`BLOCKED`/`SURVIVED` per attack). |
+| `bin/agent-verify.js` | Agent/hook CLI: submit `{project, commit}` to the trusted runner; exit 0 pass / 1 not pass / 2 error. |
+| `scripts/soak.mjs` | Concurrent trusted-runner soak with signature/manifest/audit checks. |
+| `integrations/` | Claude Code Stop hook, Codex/Cursor usage, GitHub Actions merge-gate template. |
 | `lib/calibration.js` | Outcome calibration: per-check reliability/latency recommendations. |
 | `lib/complexity.js` | Deterministic diff/snapshot fast-path classifier. |
 | `lib/knowledge.js` | Local docs FTS5 index with Latin + CJK bigram search. |
@@ -193,6 +203,17 @@ node bin/verdict-verify.js --verdict .dsh/verification/latest.json --pub .dsh/ke
 
 # bind the verdict to the checked commit (refuses on mismatch, exit 2)
 node bin/verify.js --plan ci/plan.json --cwd . --expect-commit "$(git rev-parse HEAD)" --sign-key .dsh/keys/verification.key
+
+# trusted runner (owns plans, hidden-asset hashes, signing key)
+node bin/trusted-runner.js --config /etc/vk/runner.json --port 8787
+node bin/agent-verify.js --url http://127.0.0.1:8787 --project my-app --json
+
+# merge gate (CI): status, commit, clean tree, manifest, signature, trusted provenance
+node bin/merge-gate.js --verdict .dsh/verification/latest.json --commit "$(git rev-parse HEAD)" --public-key .dsh/keys/verification.pub --require-signed
+
+# red-team benchmark + concurrency soak
+node bin/redteam.js
+node scripts/soak.mjs
 ```
 
 Dependencies installed locally:
@@ -529,6 +550,19 @@ user, or CI boundary.
   root filesystem, `--memory`/`--cpus`/`--pids-limit`, a noexec `/tmp`, and
   world-writable `/work`; override the numbers with `VK_DOCKER_USER`,
   `VK_DOCKER_MEMORY`, `VK_DOCKER_CPUS`, `VK_DOCKER_PIDS` when needed.
+- The trusted runner only accepts `{project, commit}` from callers; the plan,
+  expected plan hash, hidden-test asset hashes and signing key live in the
+  runner config (outside the workspace). It checks out the requested commit in
+  a temporary git worktree and never runs workspace-supplied plans.
+- A verdict carries `evidenceManifestHash` (per-check stdout/stderr/exit/error
+  hashes) inside the signed body, plus `provenance`. The merge gate recomputes
+  the manifest and can require `provenance.runner === "trusted-service"`,
+  `vcs.dirty === false`, the exact commit, and a valid Ed25519 signature.
+- Still not solved here: the runner supports only `isolation: "host"`;
+  projects asking for `docker` are refused rather than silently downgraded.
+  The signing key is a file path on the runner host (use OS permissions, KMS
+  or an HSM for real deployments). The audit log is a local hash chain with a
+  single writer process. See `docs/trusted-verification-workflow.md`.
 - Check definitions come from profile config, not from a file the agent can
   rewrite. Do not point `argv` at an agent-writable script if the result must be
   trustworthy.

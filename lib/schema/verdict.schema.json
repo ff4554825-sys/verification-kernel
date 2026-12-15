@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/verification-kernel/verdict.schema.json",
+  "title": "Verification verdict",
+  "type": "object",
+  "required": ["id", "status", "reason", "checks"],
+  "properties": {
+    "version": { "type": "integer" },
+    "schema": { "type": "integer" },
+    "id": { "type": "string", "minLength": 1 },
+    "title": { "type": "string" },
+    "planHash": { "type": "string" },
+    "status": { "enum": ["pass", "fail", "unknown", "flaky", "ask"] },
+    "reason": { "type": "string" },
+    "summary": { "type": "string" },
+    "startedAt": { "type": "number" },
+    "finishedAt": { "type": "number" },
+    "durationMs": { "type": "number" },
+    "evidenceManifestHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "vcs": {
+      "type": "object",
+      "required": ["commit"],
+      "properties": {
+        "commit": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+        "dirty": { "type": ["boolean", "null"] }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "required": ["runner"],
+      "properties": {
+        "runner": { "enum": ["host", "trusted-service", "wsl"] },
+        "isolation": { "type": "string" }
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "status"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "required": { "type": "boolean" },
+          "status": { "enum": ["pass", "fail", "unknown", "flaky", "ask"] },
+          "exitCode": { "type": ["integer", "null"] },
+          "stdout": { "type": "string" },
+          "stderr": { "type": "string" }
+        }
+      }
+    },
+    "signature": {
+      "type": "object",
+      "required": ["alg", "keyId", "value"],
+      "properties": {
+        "alg": { "const": "ed25519" },
+        "keyId": { "type": "string" },
+        "value": { "type": "string" },
+        "signedAt": { "type": "number" }
+      }
+    }
+  }
+}

@@ -9,6 +9,8 @@ import { runCommand } from '../lib/exec.js';
 import { writeVerdictArtifacts } from '../lib/artifacts.js';
 import { signVerdict } from '../lib/sign.js';
 import { readGitState } from '../lib/git-head.js';
+import { collectProvenance } from '../lib/provenance.js';
+import { withEvidenceManifestHash } from '../lib/manifest.js';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { SUBCOMMANDS, subcommandNames } from '../lib/cli.js';
@@ -121,6 +123,7 @@ async function main() {
       ...(vcs === null ? {} : { vcs }),
       selectedCheckIds: options.checks.length > 0 ? options.checks : undefined,
     });
+    verdict = withEvidenceManifestHash({ ...verdict, provenance: collectProvenance({ runner: 'host' }) });
   } finally {
     process.removeListener('SIGINT', onInterrupt);
   }
