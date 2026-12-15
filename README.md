@@ -190,6 +190,9 @@ node bin/pr-check.js --qa-command '["node","--test","test/all.test.js"]' --json
 node bin/verification-keygen.js --out-dir .dsh/keys
 node bin/verify.js --plan ci/plan.json --cwd . --sign-key .dsh/keys/verification.key
 node bin/verdict-verify.js --verdict .dsh/verification/latest.json --pub .dsh/keys/verification.pub --json
+
+# bind the verdict to the checked commit (refuses on mismatch, exit 2)
+node bin/verify.js --plan ci/plan.json --cwd . --expect-commit "$(git rev-parse HEAD)" --sign-key .dsh/keys/verification.key
 ```
 
 Dependencies installed locally:
@@ -511,6 +514,21 @@ user, or CI boundary.
 
 ## Trust boundary
 
+- Checks receive an **environment allowlist** (PATH, HOME, locale, Windows
+  system variables) plus `VERIFICATION_*`; host secrets such as `GITHUB_TOKEN`
+  or `AWS_SECRET_ACCESS_KEY` are not forwarded. A trusted caller can pass extra
+  values explicitly through `runPlan(plan, { env })` or `runCommand(check, { env })`.
+- A timed-out or aborted check is killed as a **process group** on POSIX
+  (`detached: true`, `kill(-pid)`) and with `taskkill /T` on Windows, so workers
+  the check started do not outlive it.
+- A verdict records `vcs: { commit, dirty }` when the working directory is a
+  git work tree. `--expect-commit <sha>` refuses to run on any other commit;
+  re-verify after the work tree changes, because a PASS on commit A says
+  nothing about the dirty tree or commit B.
+- `runTestPatchDocker` runs the container as uid `10001:10001` with a read-only
+  root filesystem, `--memory`/`--cpus`/`--pids-limit`, a noexec `/tmp`, and
+  world-writable `/work`; override the numbers with `VK_DOCKER_USER`,
+  `VK_DOCKER_MEMORY`, `VK_DOCKER_CPUS`, `VK_DOCKER_PIDS` when needed.
 - Check definitions come from profile config, not from a file the agent can
   rewrite. Do not point `argv` at an agent-writable script if the result must be
   trustworthy.

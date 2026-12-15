@@ -38,3 +38,4 @@ import './test-patch-wsl.test.js';
 import './verify-wsl.test.js';
 import './trace-export.test.js';
 import './trajectory.test.js';
+import './hardening.test.js';

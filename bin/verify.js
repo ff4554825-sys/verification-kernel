@@ -8,18 +8,20 @@ import { normalizePlan, runPlan, renderVerdict, ASK_EXIT_CODE } from '../lib/ker
 import { runCommand } from '../lib/exec.js';
 import { writeVerdictArtifacts } from '../lib/artifacts.js';
 import { signVerdict } from '../lib/sign.js';
+import { readGitState } from '../lib/git-head.js';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { SUBCOMMANDS, subcommandNames } from '../lib/cli.js';
 
 function parseArgs(argv) {
-  const options = { cwd: process.cwd(), plan: null, checks: [], json: false, artifacts: true, signKey: null, help: false };
+  const options = { cwd: process.cwd(), plan: null, checks: [], json: false, artifacts: true, signKey: null, expectCommit: null, help: false };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--help' || arg === '-h') options.help = true;
     else if (arg === '--json') options.json = true;
     else if (arg === '--no-artifacts') options.artifacts = false;
     else if (arg === '--sign-key') options.signKey = argv[++index] ?? null;
+    else if (arg === '--expect-commit') options.expectCommit = argv[++index] ?? null;
     else if (arg === '--cwd') options.cwd = argv[++index] ?? options.cwd;
     else if (arg === '--plan') options.plan = argv[++index] ?? null;
     else if (arg === '--check') options.checks.push(argv[++index] ?? '');
@@ -30,7 +32,7 @@ function parseArgs(argv) {
 
 function usage() {
   return [
-    'Usage: dsh-verify [--plan <plan.json>] [--cwd <dir>] [--check <id>]... [--sign-key <pem>] [--json] [--no-artifacts]',
+    'Usage: dsh-verify [--plan <plan.json>] [--cwd <dir>] [--check <id>]... [--sign-key <pem>] [--expect-commit <sha>] [--json] [--no-artifacts]',
     `       dsh-verify <${subcommandNames().join('|')}> [options]`,
     '',
     'Plan shape:',
@@ -103,12 +105,20 @@ async function main() {
   const controller = new AbortController();
   const onInterrupt = () => controller.abort();
   process.once('SIGINT', onInterrupt);
+  const vcs = await readGitState(path.resolve(options.cwd));
+  if (options.expectCommit !== null && (vcs === null || vcs.commit !== options.expectCommit)) {
+    process.removeListener('SIGINT', onInterrupt);
+    console.error(`Commit mismatch: expected ${options.expectCommit}, work tree is ${vcs === null ? 'not a git HEAD' : vcs.commit}`);
+    process.exitCode = 2;
+    return;
+  }
   let verdict;
   try {
     verdict = await runPlan(normalized.plan, {
       cwd: path.resolve(options.cwd),
       runCommand,
       signal: controller.signal,
+      ...(vcs === null ? {} : { vcs }),
       selectedCheckIds: options.checks.length > 0 ? options.checks : undefined,
     });
   } finally {
