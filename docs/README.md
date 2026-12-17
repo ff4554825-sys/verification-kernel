@@ -43,3 +43,10 @@
 - [Project README](../README.md) — install, configuration, verification results
 - [Bundle config](../cordis.patch.yml) — current enforce configuration for this project
 - [Verification preset](../presets/verification/cordis.patch.yml) — dedicated agent preset
+
+## Security and architecture
+
+- [Architecture and security design](ARCHITECTURE.md)
+- [Optimization and security audit report](OPTIMIZATION-REPORT.md)
+- [Phase 2 — Trusted Execution Boundary](PHASE2-EXECUTION-BOUNDARY.md)
+- [Phase 2 — Threat Model](PHASE2-THREAT-MODEL.md)

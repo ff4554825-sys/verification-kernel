@@ -50,28 +50,43 @@ test('checks do not inherit host credentials', async () => {
   }
 });
 
-test('a timed-out check takes its whole process group down', async () => {
+test('a timed-out check kills SIGTERM-resistant descendants', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vk-process-tree-'));
+  const marker = path.join(dir, 'heartbeat.log');
+  const grandchildScript = [
+    'process.on("SIGTERM", () => {});',
+    'const fs = require("node:fs");',
+    `setInterval(() => fs.appendFileSync(${JSON.stringify(marker)}, "."), 20);`,
+  ].join(' ');
   const script = [
     'const { spawn } = require("node:child_process");',
-    'const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });',
+    `const child = spawn(process.execPath, ["-e", ${JSON.stringify(grandchildScript)}], { stdio: "ignore" });`,
     'console.log(child.pid);',
     'setInterval(() => {}, 1000);',
   ].join(' ');
-  const result = await runCommand({ id: 'tree', argv: [process.execPath, '-e', script] }, { cwd: process.cwd(), timeoutMs: 700 });
-  assert.equal(result.timedOut, true);
-  const grandchild = Number.parseInt(result.stdout.trim().split(/\s+/u)[0], 10);
-  assert.ok(Number.isInteger(grandchild) && grandchild > 0, `no pid in ${JSON.stringify(result.stdout)}`);
-  await sleep(300);
-  let alive = true;
+  let grandchild = null;
   try {
-    process.kill(grandchild, 0);
-  } catch (error) {
-    if (error?.code === 'ESRCH') alive = false;
+    const result = await runCommand({ id: 'tree', argv: [process.execPath, '-e', script] }, { cwd: process.cwd(), timeoutMs: 700 });
+    assert.equal(result.timedOut, true);
+    grandchild = Number.parseInt(result.stdout.trim().split(/\s+/u)[0], 10);
+    assert.ok(Number.isInteger(grandchild) && grandchild > 0, `no pid in ${JSON.stringify(result.stdout)}`);
+
+    // A zombie may still answer kill(pid, 0), but it cannot execute. A
+    // heartbeat is a portable behavioral check that the descendant stopped.
+    await sleep(150);
+    const size = async () => {
+      try { return (await fs.stat(marker)).size; } catch { return 0; }
+    };
+    const first = await size();
+    await sleep(200);
+    const second = await size();
+    assert.equal(second, first, 'SIGTERM-resistant grandchild kept executing after timeout');
+  } finally {
+    if (grandchild !== null) {
+      try { process.kill(grandchild, 'SIGKILL'); } catch { /* already gone */ }
+    }
+    await fs.rm(dir, { recursive: true, force: true });
   }
-  if (alive) {
-    try { process.kill(grandchild, 'SIGKILL'); } catch { /* cleanup */ }
-  }
-  assert.equal(alive, false, 'grandchild survived the timeout');
 });
 
 test('docker isolation arguments are hardened', () => {

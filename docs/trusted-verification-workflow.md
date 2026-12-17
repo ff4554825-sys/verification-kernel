@@ -1,62 +1,58 @@
-# 可信验证工作流（2.0 增量）
+# 可信验证工作流（安全状态说明）
 
-这份文档描述仓库当前**已实现**的验证边界与操作顺序，末尾单列仍未实现的部分。
+这份文档区分当前实际实现与尚未实现的生产能力。当前版本已经修复了若干门禁与进程清理问题，但**可信 Runner 尚不能执行不可信代码**。
 
-## 已实现的闸门
+## 当前实现
 
-| 闸门 | 实现位置 | 作用 |
+| 闸门 | 实现位置 | 当前行为 |
 |---|---|---|
-| 环境变量允许列表 | `lib/exec.js` `buildChildEnv` | 检查进程只拿到 PATH/HOME/区域设置/Windows 系统变量与 `VERIFICATION_*` |
-| 进程组回收 | `lib/exec.js` `kill()` | 超时/中止杀整个进程组（POSIX `kill(-pid)`）或进程树（Windows `taskkill /T`） |
-| 提交绑定 | `lib/git-head.js`、verdict `vcs` | 记录 `{commit, dirty}`；`--expect-commit` 不符直接退出 2 |
-| 容器加固参数 | `lib/test-patch-docker.js` `buildDockerArgs` | 非 root、只读根、CPU/内存/PID 上限、noexec `/tmp`、网络关闭 |
-| 证据清单 | `lib/manifest.js` | 对每个 check 的 exit/signal/stdout/stderr/error 做哈希，`evidenceManifestHash` 进入签名主体 |
-| 运行来源 | `lib/provenance.js` | verdict 记录 `provenance.runner`（host / trusted-service / wsl）与环境 |
-| 可信 Runner | `lib/trusted-service.js`、`bin/trusted-runner.js` | 只接受 `{project, commit}`；计划、`expectedPlanHash`、隐藏测试资产哈希、签名密钥都在 Runner 配置里；按 commit 建临时 worktree 运行 |
-| 合并闸门 | `lib/merge-gate.js`、`bin/merge-gate.js` | 校验 pass、commit、clean、manifest、签名、`provenance=trusted-service`、计划哈希 |
-| 审计链 | `lib/audit-store.js` | 追加式哈希链日志（本地文件，单写进程内串行） |
-| 红队基准 | `lib/redteam.js`、`bin/redteam.js` | 10 项攻击自动复现，逐项 BLOCKED/SURVIVED |
+| 环境变量允许列表 | `lib/exec.js` `buildChildEnv` | 检查进程只获得允许列表中的环境变量与 `VERIFICATION_*` |
+| 进程树清理 | `lib/exec.js` `kill()` | 超时/中止时先发终止信号；直接子进程关闭后仍对原进程组发送强制终止，防止忽略 SIGTERM 的后代存活 |
+| 提交绑定 | `lib/git-head.js`、verdict `vcs` | 记录 `{commit, dirty}`；`--expect-commit` 不符直接退出 |
+| Docker 参数模板 | `lib/test-patch-docker.js` `buildDockerArgs` | 定义非 root、只读根、CPU/内存/PID 上限、noexec `/tmp`、关闭网络等参数；这不等于 Trusted Service 已集成 Docker 执行 |
+| 证据清单 | `lib/manifest.js` | 对每个 check 的 exit/signal/stdout/stderr/error 做哈希 |
+| 数字签名 | `lib/sign.js` | Ed25519 签名；签名证明数据完整性，不证明执行环境可信 |
+| 运行来源 | `lib/provenance.js` | 记录 `provenance.runner` 和环境；来源字符串本身不是身份认证 |
+| 合并闸门 | `lib/merge-gate.js` | 默认拒绝必需检查覆盖不完整的 PASS；`requireTrusted` 还强制要求公钥验证签名 |
+| 审计链 | `lib/audit-store.js` | 本地 JSONL 哈希链；单进程串行，不是远程不可变存储 |
+| 红队基准 | `lib/redteam.js` | 11 项攻击回归，包含进程树与签名来源伪造检查 |
 
-## 一次可信验证的操作顺序
+## Trusted Runner 当前为何拒绝执行
 
-1. **部署 Runner**：`bin/trusted-runner.js --config /etc/vk/runner.json`，配置放在 Agent 不可写的目录。配置形如：
+`runTrustedVerification()` 会先校验项目注册、隐藏资产 SHA-256 和验证计划哈希，然后按隔离配置拒绝执行：
 
-   ```json
-   {
-     "token": "[RUNNER_TOKEN]",
-     "signing": { "privateKeyPath": "[KEY_PATH]" },
-     "storeDir": "[VERDICT_STORE]",
-     "auditFile": "[AUDIT_JSONL]",
-     "projects": {
-       "my-app": {
-         "repo": "[REPO_PATH]",
-         "plan": { "id": "my-app", "checks": [ { "id": "unit", "argv": ["node", "--test"], "required": true } ] },
-         "expectedPlanHash": "[PLAN_SHA256]",
-         "assets": [ { "path": "[HIDDEN_TEST_PATH]", "sha256": "[ASSET_SHA256]" } ],
-         "isolation": "host"
-       }
-     }
-   }
-   ```
+- `isolation: "host"` 或未设置隔离方式：返回 `UNSAFE_HOST_ISOLATION`。
+- `isolation: "docker"`：返回 `ISOLATION_UNAVAILABLE`。即使 Docker 可用，当前 Trusted Service 也没有集成可用的容器执行后端。
+- 其他隔离值：返回 `INVALID_ISOLATION`。
 
-2. **Agent 提交**：`git rev-parse HEAD` 得到 `COMMIT`。
-3. **提交验证**：`node bin/agent-verify.js --url http://127.0.0.1:8787 --project my-app --json`（`VK_RUNNER_TOKEN` 通过环境传入）。
-4. **Runner 执行**：校验 token → 校验隐藏测试资产哈希 → 校验计划哈希 → 用 `git worktree add --detach` 检出 `COMMIT` → 在临时 worktree 运行计划（环境白名单、进程组回收）→ 生成 evidence manifest → 签名 → 写证据与审计链。
-5. **合并闸门**：CI 只接受满足以下全部条件的 verdict：`status=pass`、`vcs.commit=PR head`、`vcs.dirty=false`、`evidenceManifestHash` 重算一致、`provenance.runner=trusted-service`、Ed25519 签名有效、可选的计划哈希一致：
+拒绝 Host 执行是有意的安全措施。Git Worktree 只隔离 Git 工作目录，不隔离操作系统权限。若测试代码与服务使用相同 OS 用户，它可以读取该用户可访问的文件，包括签名私钥。此前的受控测试已证明这一点。
 
-   ```sh
-   node bin/merge-gate.js --verdict verified/latest.json \
-     --commit "$PR_HEAD" --public-key verified/verification.pub \
-     --require-signed --require-trusted --json
-   ```
+## Merge Gate 的信任规则
 
-6. **红队回归**：`node bin/redteam.js` 必须 10/10 BLOCKED；`node scripts/soak.mjs` 检查并发签名/审计链。
+当 CI 使用 `--require-trusted` 时，必须同时满足：
 
-## 仍未实现 / 需要部署侧配合
+1. verdict schema 有效，状态为 `pass`；
+2. Commit 与目标 Commit 完全一致；
+3. 工作树为 clean；
+4. Evidence Manifest 重算一致；
+5. `provenance.runner` 为 `trusted-service`；
+6. 配置了受信任公钥，且 Ed25519 签名有效；
+7. 如配置了预期计划哈希，则计划哈希必须匹配。
 
-- **隔离执行**：Runner 目前只支持 `isolation: "host"`；声明 `docker` 的项目会被拒绝（`ISOLATION_UNAVAILABLE`），不会静默降级。`runTestPatchDocker` 的容器加固参数在本机没有 Docker/WSL 实跑过。
-- **密钥托管**：签名私钥是 Runner 主机上的文件路径，依赖 OS 权限；KMS/HSM 与远程不可变审计存储未接入。
-- **审计存储**：本地 JSONL 哈希链，单写进程内用 Promise 链串行；多进程并发需外部文件锁；非远程不可变。
-- **隐藏测试内容托管**：只登记路径与 SHA-256 并在每次运行前校验；文件本身的保密由 Runner 主机文件权限负责。
-- **跨进程重试/死信**：Runner 没有持久任务队列；HTTP 请求失败即失败，审计链只记录成功产出的 verdict。
-- **集成模板**：`integrations/` 下的 Claude Code / Codex / Cursor / GitHub Actions 配置未在本仓库测试套件中执行。
+不能仅凭 verdict 中自称的 `provenance.runner` 字段认定来源可信。
+
+## 当前测试与限制
+
+- `npm test`：本次修订后 206 项测试中 200 项通过、0 项失败、6 项因 Docker/WSL 环境不可用而跳过。
+- 红队基准：11/11 攻击场景被阻断；这是仓库内的定向测试，不等同于完整渗透测试。
+- Docker/WSL：本次环境没有可用的对应隔离运行环境，因此未验证真实容器边界。
+- 可信执行：当前故意 fail closed；在接入独立容器/VM 执行器之前，不应将 Trusted Runner 用于生产合并门禁。
+
+## 下一阶段必须完成
+
+1. 将不可信测试代码放入独立容器或 VM，使用独立 UID、只读控制面、受限网络和资源配额。
+2. 签名私钥只留在可信控制面；执行面不能挂载或读取密钥。
+3. 执行面仅返回结构化结果和证据，控制面重新核验 Commit、计划哈希、测试资产哈希与执行器身份后签名。
+4. 对容器镜像按 digest 固定，验证镜像来源，并测试逃逸、挂载、网络和资源耗尽场景。
+5. 将审计链锚定到远程不可变存储，并实现多实例并发协调。
+6. 在真实 Linux/Docker 与 Windows/WSL 主机上执行完整安全测试。

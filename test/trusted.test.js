@@ -12,7 +12,7 @@ import { appendAuditRecord, verifyAuditChain } from '../lib/audit-store.js';
 import { startTrustedService, runTrustedVerification } from '../lib/trusted-service.js';
 import { evaluateMergeGate } from '../lib/merge-gate.js';
 import { normalizePlan, planHash } from '../lib/kernel.js';
-import { generateSigningKeys, verifyVerdict } from '../lib/sign.js';
+import { generateSigningKeys, signVerdict, verifyVerdict } from '../lib/sign.js';
 import { collectProvenance } from '../lib/provenance.js';
 
 const run = promisify(execFile);
@@ -27,6 +27,7 @@ function unsignedVerdict(extra = {}) {
     reason: 'all required checks passed',
     summary: 'unit:pass',
     checks: [{ id: 'unit', required: true, status: 'pass', exitCode: 0, signal: null, timedOut: false, attempts: 1, durationMs: 1, stdout: '', stderr: '', cwd: '' }],
+    coverage: { planned: 1, ran: 1, skipped: [], partial: false },
     vcs: { commit: 'a'.repeat(40), dirty: false },
     provenance: collectProvenance({ runner: 'trusted-service' }),
     ...extra,
@@ -39,6 +40,8 @@ test('evidence manifest seals checks and detects tampering', () => {
   assert.equal(verifyEvidenceManifest(verdict).ok, true);
   const edited = { ...verdict, checks: [{ ...verdict.checks[0], stdout: 'forged' }] };
   assert.equal(verifyEvidenceManifest(edited).ok, false);
+  const coverageEdited = { ...verdict, coverage: { planned: 2, ran: 1, skipped: [{ id: 'hidden', required: true, reason: 'selected' }], partial: true } };
+  assert.equal(verifyEvidenceManifest(coverageEdited).ok, false);
   assert.equal(verifyEvidenceManifest({ ...verdict, evidenceManifestHash: undefined }).ok, false);
 });
 
@@ -71,7 +74,19 @@ test('audit store is append-only and hash-chained', async () => {
   }
 });
 
-test('trusted runner serves signed verdicts, rejects bad auth, and gates merges', async () => {
+test('trusted runner requires a strong token on non-loopback interfaces', async () => {
+  const config = { projects: {} };
+  await assert.rejects(
+    startTrustedService({ config, host: '0.0.0.0', port: 0 }),
+    /bearer token of at least 32 characters/u,
+  );
+  await assert.rejects(
+    startTrustedService({ config, host: '0.0.0.0', port: 0, token: 'too-short' }),
+    /bearer token of at least 32 characters/u,
+  );
+});
+
+test('trusted runner refuses host execution before untrusted code can access service files', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vk-trusted-test-'));
   let service = null;
   try {
@@ -89,9 +104,11 @@ test('trusted runner serves signed verdicts, rejects bad auth, and gates merges'
     const keys = generateSigningKeys();
     const keyFile = path.join(root, 'signing.pem');
     await fs.writeFile(keyFile, keys.privateKey, 'utf8');
+    const marker = path.join(root, 'should-not-run.txt');
+    const source = `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'executed')`;
     const plan = normalizePlan({
       id: 'app',
-      checks: [{ id: 'ok', required: true, timeoutMs: 15_000, argv: [process.execPath, '-e', 'process.exit(0)'] }],
+      checks: [{ id: 'attack', required: true, timeoutMs: 15_000, argv: [process.execPath, '-e', source] }],
     }).plan;
     const token = 'test-token';
     service = await startTrustedService({
@@ -101,8 +118,6 @@ test('trusted runner serves signed verdicts, rejects bad auth, and gates merges'
         baseDir: root,
         token,
         signing: { privateKeyPath: keyFile },
-        storeDir: path.join(root, 'store'),
-        auditFile: path.join(root, 'audit.jsonl'),
         projects: {
           app: { repo, plan, expectedPlanHash: planHash(plan) },
           boxed: { repo, plan, isolation: 'docker' },
@@ -116,31 +131,25 @@ test('trusted runner serves signed verdicts, rejects bad auth, and gates merges'
       body: JSON.stringify(body),
     });
     assert.equal((await post({ project: 'app', commit }, null)).status, 401);
-    assert.equal((await post({ project: 'app', commit: '0'.repeat(40) })).status, 404);
+
+    const response = await post({ project: 'app', commit });
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).code, 'UNSAFE_HOST_ISOLATION');
+    await assert.rejects(fs.access(marker));
+
     const boxed = await post({ project: 'boxed', commit });
     assert.equal(boxed.status, 503);
     assert.equal((await boxed.json()).code, 'ISOLATION_UNAVAILABLE');
 
-    const response = await post({ project: 'app', commit });
-    assert.equal(response.status, 200);
-    const { verdict } = await response.json();
-    assert.equal(verdict.status, 'pass');
-    assert.equal(verdict.vcs.commit, commit);
-    assert.equal(verdict.vcs.dirty, false);
-    assert.equal(verdict.provenance.runner, 'trusted-service');
-    assert.equal(verifyVerdict(verdict, keys.publicKey), true);
-    assert.equal(verifyEvidenceManifest(verdict).ok, true);
-    assert.equal((await verifyAuditChain(path.join(root, 'audit.jsonl'))).entries, 1);
-    await fs.access(path.join(root, 'store', 'latest.json'));
-    await fs.access(path.join(root, 'store', 'manifest.json'));
-
-    const gate = evaluateMergeGate(verdict, { commit, publicKeyPem: keys.publicKey, requireTrusted: true });
+    // The merge gate accepts a trusted identity only with a verifiable signature.
+    const signed = signVerdict(unsignedVerdict(), keys.privateKey);
+    const gate = evaluateMergeGate(signed, {
+      commit: 'a'.repeat(40),
+      publicKeyPem: keys.publicKey,
+      requireTrusted: true,
+    });
     assert.equal(gate.allow, true, gate.reasons.join('; '));
-    assert.equal(evaluateMergeGate(verdict, { commit: 'b'.repeat(40), publicKeyPem: keys.publicKey }).allow, false);
-    const dirty = { ...verdict, vcs: { ...verdict.vcs, dirty: true } };
-    assert.ok(evaluateMergeGate(dirty, { commit, publicKeyPem: keys.publicKey }).reasons.some((r) => r.startsWith('clean:')));
-    const unsigned = unsignedVerdict();
-    assert.ok(evaluateMergeGate(unsigned, { commit: 'a'.repeat(40), publicKeyPem: keys.publicKey }).reasons.some((r) => r.startsWith('signature:')));
+    assert.equal(verifyVerdict(signed, keys.publicKey), true);
   } finally {
     if (service !== null) await service.close();
     await fs.rm(root, { recursive: true, force: true });
@@ -152,6 +161,36 @@ test('merge gate refuses a host-run verdict when a trusted runner is required', 
   const result = evaluateMergeGate(hostVerdict, { commit: 'a'.repeat(40), requireTrusted: true });
   assert.equal(result.allow, false);
   assert.ok(result.reasons.some((reason) => reason.startsWith('trusted-runner:')));
+});
+
+test('merge gate does not trust a self-asserted trusted-service provenance field', () => {
+  const forged = unsignedVerdict();
+  const result = evaluateMergeGate(forged, {
+    commit: 'a'.repeat(40),
+    requireTrusted: true,
+  });
+  assert.equal(result.allow, false);
+  assert.ok(result.reasons.some((reason) => reason.startsWith('signature:')));
+});
+
+test('merge gate rejects a signed PASS with skipped required checks', () => {
+  const keys = generateSigningKeys();
+  const partial = withEvidenceManifestHash(unsignedVerdict({
+    coverage: {
+      planned: 2,
+      ran: 1,
+      skipped: [{ id: 'integration', required: true, reason: 'selected-check-ids' }],
+      partial: true,
+    },
+  }));
+  const signed = signVerdict(partial, keys.privateKey);
+  const result = evaluateMergeGate(signed, {
+    commit: 'a'.repeat(40),
+    publicKeyPem: keys.publicKey,
+    requireTrusted: true,
+  });
+  assert.equal(result.allow, false);
+  assert.ok(result.reasons.some((reason) => reason.startsWith('coverage:')));
 });
 
 test('trusted runner refuses tampered hidden assets and plan mismatches', async () => {

@@ -1,5 +1,10 @@
 # Verification Kernel
 
+> Security status: the trusted-runner API currently fails closed until an isolated
+> execution backend is integrated. See [the optimization report](docs/OPTIMIZATION-REPORT.md)
+> and [target architecture](docs/ARCHITECTURE.md) before deploying.
+
+
 A small, host-agnostic verification kernel plus a DSH Host adapter and a golden
 benchmark.
 
@@ -38,11 +43,11 @@ rather than the agent's workspace, and a check that cannot be verified produces
 | `lib/provenance.js` | Verdict provenance (runner, isolation, node/platform/arch, timestamp). |
 | `lib/verdict-schema.js` + `lib/schema/verdict.schema.json` | Dependency-free verdict validator and JSON Schema. |
 | `lib/audit-store.js` | Append-only hash-chained audit log (in-process serialized appends); chain verifier. |
-| `lib/trusted-service.js` + `bin/trusted-runner.js` | Trusted runner: pinned plan/hash/asset-hash registry, per-commit git worktree checkout, signing, artifact store, audit, `POST /verify`. |
-| `lib/merge-gate.js` + `bin/merge-gate.js` | Merge gate over a verdict: status, commit, clean tree, manifest, signature, trusted-runner provenance, optional plan hash. |
-| `lib/redteam.js` + `bin/redteam.js` | Ten-scenario red-team benchmark (`BLOCKED`/`SURVIVED` per attack). |
-| `bin/agent-verify.js` | Agent/hook CLI: submit `{project, commit}` to the trusted runner; exit 0 pass / 1 not pass / 2 error. |
-| `scripts/soak.mjs` | Concurrent trusted-runner soak with signature/manifest/audit checks. |
+| `lib/trusted-service.js` + `bin/trusted-runner.js` | Fail-closed trusted-runner API: validates registered plans/assets but refuses host execution; isolated Docker executor is not yet integrated. |
+| `lib/merge-gate.js` + `bin/merge-gate.js` | Merge gate over a verdict: status, full required-check coverage, commit, clean tree, manifest, signature, trusted-runner provenance, optional plan hash. |
+| `lib/redteam.js` + `bin/redteam.js` | Eleven-scenario red-team benchmark (`BLOCKED`/`SURVIVED` per attack), including SIGTERM-resistant process descendants. |
+| `bin/agent-verify.js` | Agent/hook CLI for the trusted-runner API; currently receives a fail-closed isolation error until the sandbox backend is integrated. |
+| `scripts/soak.mjs` | Legacy trusted-runner soak harness; do not treat as a production benchmark until the isolated executor is integrated. |
 | `integrations/` | Claude Code Stop hook, Codex/Cursor usage, GitHub Actions merge-gate template. |
 | `lib/calibration.js` | Outcome calibration: per-check reliability/latency recommendations. |
 | `lib/complexity.js` | Deterministic diff/snapshot fast-path classifier. |
@@ -204,9 +209,10 @@ node bin/verdict-verify.js --verdict .dsh/verification/latest.json --pub .dsh/ke
 # bind the verdict to the checked commit (refuses on mismatch, exit 2)
 node bin/verify.js --plan ci/plan.json --cwd . --expect-commit "$(git rev-parse HEAD)" --sign-key .dsh/keys/verification.key
 
-# trusted runner (owns plans, hidden-asset hashes, signing key)
+# trusted runner API (currently fail-closed until an isolated executor is integrated)
 node bin/trusted-runner.js --config /etc/vk/runner.json --port 8787
-node bin/agent-verify.js --url http://127.0.0.1:8787 --project my-app --json
+# /verify returns UNSAFE_HOST_ISOLATION for host projects and
+# ISOLATION_UNAVAILABLE for Docker projects in this build.
 
 # merge gate (CI): status, commit, clean tree, manifest, signature, trusted provenance
 node bin/merge-gate.js --verdict .dsh/verification/latest.json --commit "$(git rev-parse HEAD)" --public-key .dsh/keys/verification.pub --require-signed
@@ -539,9 +545,10 @@ user, or CI boundary.
   system variables) plus `VERIFICATION_*`; host secrets such as `GITHUB_TOKEN`
   or `AWS_SECRET_ACCESS_KEY` are not forwarded. A trusted caller can pass extra
   values explicitly through `runPlan(plan, { env })` or `runCommand(check, { env })`.
-- A timed-out or aborted check is killed as a **process group** on POSIX
-  (`detached: true`, `kill(-pid)`) and with `taskkill /T` on Windows, so workers
-  the check started do not outlive it.
+- A timed-out or aborted check is terminated as a **process group** on POSIX
+  (`detached: true`, `kill(-pid)`) and with `taskkill /T` on Windows. If the
+  direct child closes first, the runner still sends a final group kill so a
+  SIGTERM-resistant descendant cannot outlive the check.
 - A verdict records `vcs: { commit, dirty }` when the working directory is a
   git work tree. `--expect-commit <sha>` refuses to run on any other commit;
   re-verify after the work tree changes, because a PASS on commit A says
@@ -550,19 +557,19 @@ user, or CI boundary.
   root filesystem, `--memory`/`--cpus`/`--pids-limit`, a noexec `/tmp`, and
   world-writable `/work`; override the numbers with `VK_DOCKER_USER`,
   `VK_DOCKER_MEMORY`, `VK_DOCKER_CPUS`, `VK_DOCKER_PIDS` when needed.
-- The trusted runner only accepts `{project, commit}` from callers; the plan,
-  expected plan hash, hidden-test asset hashes and signing key live in the
-  runner config (outside the workspace). It checks out the requested commit in
-  a temporary git worktree and never runs workspace-supplied plans.
+- The trusted-runner API only accepts `{project, commit}` and validates the
+  registered plan and hidden-asset hashes. It currently **refuses to execute**
+  host projects (`UNSAFE_HOST_ISOLATION`) because a Git worktree does not stop
+  test code from reading service files or signing keys. Docker projects are
+  also refused (`ISOLATION_UNAVAILABLE`) until a real isolated executor is
+  integrated. Do not use this API as a production trusted verifier yet.
 - A verdict carries `evidenceManifestHash` (per-check stdout/stderr/exit/error
-  hashes) inside the signed body, plus `provenance`. The merge gate recomputes
-  the manifest and can require `provenance.runner === "trusted-service"`,
-  `vcs.dirty === false`, the exact commit, and a valid Ed25519 signature.
-- Still not solved here: the runner supports only `isolation: "host"`;
-  projects asking for `docker` are refused rather than silently downgraded.
-  The signing key is a file path on the runner host (use OS permissions, KMS
-  or an HSM for real deployments). The audit log is a local hash chain with a
-  single writer process. See `docs/trusted-verification-workflow.md`.
+  hashes) and `provenance`. The merge gate recomputes the manifest. Requiring a
+  trusted runner now also requires a valid Ed25519 signature and an explicitly
+  configured public key; the `provenance.runner` string alone is not identity.
+- The audit log is a local hash chain with a single writer process. It is
+  tamper-evident, not remotely immutable. See
+  `docs/trusted-verification-workflow.md` for remaining work.
 - Check definitions come from profile config, not from a file the agent can
   rewrite. Do not point `argv` at an agent-writable script if the result must be
   trustworthy.
