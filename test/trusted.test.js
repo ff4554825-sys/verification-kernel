@@ -114,6 +114,9 @@ test('trusted runner refuses host execution before untrusted code can access ser
     service = await startTrustedService({
       port: 0,
       token,
+      // Force the "no sandbox available" branch here: on hosts with Docker
+      // the boxed project would otherwise reach the executor-config check.
+      dockerAvailable: false,
       config: {
         baseDir: root,
         token,
