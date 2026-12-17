@@ -1,6 +1,6 @@
 # Phase 2 — Trusted Execution Boundary
 
-Status: design and integration requirements. This document does not claim that a production Docker/VM executor is implemented.
+Status: the Docker executor described here is implemented in `lib/docker-executor.js` and wired into `lib/trusted-service.js`; see `PHASE2-IMPLEMENTATION.md` for what was built and verified, and the exit criteria below for what remains. A production VM/KMS deployment is still out of scope for this repository.
 
 ## Objective
 

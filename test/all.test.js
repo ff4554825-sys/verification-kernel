@@ -41,3 +41,4 @@ import './trajectory.test.js';
 import './hardening.test.js';
 import './trusted.test.js';
 import './redteam.test.js';
+import './docker-executor.test.js';

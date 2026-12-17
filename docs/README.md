@@ -50,3 +50,5 @@
 - [Optimization and security audit report](OPTIMIZATION-REPORT.md)
 - [Phase 2 — Trusted Execution Boundary](PHASE2-EXECUTION-BOUNDARY.md)
 - [Phase 2 — Threat Model](PHASE2-THREAT-MODEL.md)
+- [Phase 2 — Docker Executor Implementation Report](PHASE2-IMPLEMENTATION.md)
+- [Trusted verification workflow](trusted-verification-workflow.md)

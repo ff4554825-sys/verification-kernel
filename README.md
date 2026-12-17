@@ -1,8 +1,13 @@
 # Verification Kernel
 
-> Security status: the trusted-runner API currently fails closed until an isolated
-> execution backend is integrated. See [the optimization report](docs/OPTIMIZATION-REPORT.md)
-> and [target architecture](docs/ARCHITECTURE.md) before deploying.
+> Security status: the trusted-runner API now executes registered plans only in
+> isolated Docker containers (image pinned by digest, non-root, `--network none`,
+> read-only rootfs, bounded CPU/memory/PIDs). Host execution is still refused.
+> Signing-key custody is still a local file and audit storage is still local, so
+> this is not yet a production trusted service. See
+> [the Phase 2 implementation report](docs/PHASE2-IMPLEMENTATION.md),
+> [the optimization report](docs/OPTIMIZATION-REPORT.md) and
+> [target architecture](docs/ARCHITECTURE.md).
 
 
 A small, host-agnostic verification kernel plus a DSH Host adapter and a golden
@@ -43,7 +48,8 @@ rather than the agent's workspace, and a check that cannot be verified produces
 | `lib/provenance.js` | Verdict provenance (runner, isolation, node/platform/arch, timestamp). |
 | `lib/verdict-schema.js` + `lib/schema/verdict.schema.json` | Dependency-free verdict validator and JSON Schema. |
 | `lib/audit-store.js` | Append-only hash-chained audit log (in-process serialized appends); chain verifier. |
-| `lib/trusted-service.js` + `bin/trusted-runner.js` | Fail-closed trusted-runner API: validates registered plans/assets but refuses host execution; isolated Docker executor is not yet integrated. |
+| `lib/trusted-service.js` + `bin/trusted-runner.js` | Trusted-runner API: validates registered plans/asset hashes, checks out the commit, runs each check in a disposable Docker container, signs on the host, stores artifacts and audit records. Host isolation is refused. |
+| `lib/docker-executor.js` | Strict executor config validation (digest-pinned image, non-root uid, no network, read-only rootfs, limits), `docker run` argv builder, per-check container runner with timeout kill by container name, asset staging with re-hash. |
 | `lib/merge-gate.js` + `bin/merge-gate.js` | Merge gate over a verdict: status, full required-check coverage, commit, clean tree, manifest, signature, trusted-runner provenance, optional plan hash. |
 | `lib/redteam.js` + `bin/redteam.js` | Eleven-scenario red-team benchmark (`BLOCKED`/`SURVIVED` per attack), including SIGTERM-resistant process descendants. |
 | `bin/agent-verify.js` | Agent/hook CLI for the trusted-runner API; currently receives a fail-closed isolation error until the sandbox backend is integrated. |
@@ -209,10 +215,10 @@ node bin/verdict-verify.js --verdict .dsh/verification/latest.json --pub .dsh/ke
 # bind the verdict to the checked commit (refuses on mismatch, exit 2)
 node bin/verify.js --plan ci/plan.json --cwd . --expect-commit "$(git rev-parse HEAD)" --sign-key .dsh/keys/verification.key
 
-# trusted runner API (currently fail-closed until an isolated executor is integrated)
+# trusted runner API (Docker executor; needs a reachable Docker daemon and a pinned image)
 node bin/trusted-runner.js --config /etc/vk/runner.json --port 8787
-# /verify returns UNSAFE_HOST_ISOLATION for host projects and
-# ISOLATION_UNAVAILABLE for Docker projects in this build.
+# /verify returns UNSAFE_HOST_ISOLATION for host projects, ISOLATION_UNAVAILABLE
+# when no Docker daemon is reachable, and INVALID_EXECUTOR for unpinned/mutable configs.
 
 # merge gate (CI): status, commit, clean tree, manifest, signature, trusted provenance
 node bin/merge-gate.js --verdict .dsh/verification/latest.json --commit "$(git rev-parse HEAD)" --public-key .dsh/keys/verification.pub --require-signed
@@ -558,11 +564,15 @@ user, or CI boundary.
   world-writable `/work`; override the numbers with `VK_DOCKER_USER`,
   `VK_DOCKER_MEMORY`, `VK_DOCKER_CPUS`, `VK_DOCKER_PIDS` when needed.
 - The trusted-runner API only accepts `{project, commit}` and validates the
-  registered plan and hidden-asset hashes. It currently **refuses to execute**
-  host projects (`UNSAFE_HOST_ISOLATION`) because a Git worktree does not stop
-  test code from reading service files or signing keys. Docker projects are
-  also refused (`ISOLATION_UNAVAILABLE`) until a real isolated executor is
-  integrated. Do not use this API as a production trusted verifier yet.
+  registered plan, hidden-asset hashes and executor policy. Host projects are
+  refused (`UNSAFE_HOST_ISOLATION`). Docker projects run every check in a fresh
+  container from an image pinned by digest, as non-root, with `--network none`,
+  `--read-only`, dropped capabilities, `no-new-privileges`, and CPU/memory/PID/
+  wall-clock/output limits. Only the checked-out worktree (`/work`, rw) and
+  verified hidden assets (`/assets`, ro) are mounted; the signing key, config,
+  home directory and Docker socket are not. On timeout the container is removed
+  by name. Signing-key custody is still a local file; KMS/remote immutable audit
+  are still open.
 - A verdict carries `evidenceManifestHash` (per-check stdout/stderr/exit/error
   hashes) and `provenance`. The merge gate recomputes the manifest. Requiring a
   trusted runner now also requires a valid Ed25519 signature and an explicitly
