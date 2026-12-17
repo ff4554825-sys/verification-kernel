@@ -52,3 +52,4 @@
 - [Phase 2 — Threat Model](PHASE2-THREAT-MODEL.md)
 - [Phase 2 — Docker Executor Implementation Report](PHASE2-IMPLEMENTATION.md)
 - [Trusted verification workflow](trusted-verification-workflow.md)
+- [Open-source gap audit (Inspect AI, Promptfoo, in-toto, Sigstore/SLSA)](OPEN-SOURCE-GAP-AUDIT.md)
