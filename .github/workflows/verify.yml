@@ -29,6 +29,14 @@ jobs:
           echo "VERIFICATION_PUBLIC_KEY=$RUNNER_TEMP/verification.pub" >> "$GITHUB_ENV"
       - name: Run deterministic verification
         run: bash ci/verify.sh
+      - name: Docker acceptance evidence (public check annotation)
+        run: |
+          set +e
+          node --test --test-reporter=tap test/docker-executor.test.js > /tmp/docker-tap.txt 2>&1
+          rc=$?
+          summary=$(grep -E "^(ok|not ok) [0-9]+ - real Docker|^# (tests|pass|fail|skipped)" /tmp/docker-tap.txt | tr '\n' '; ' | cut -c1-900)
+          echo "::notice title=Docker acceptance tests (exit $rc)::$summary"
+          exit $rc
       - name: Merge gate (verdict must bind this commit and a clean tree)
         run: |
           ARGS=(--verdict .dsh/verification/latest.json --commit "$GITHUB_SHA")
